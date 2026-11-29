@@ -186,7 +186,7 @@ async function main(): Promise<void> {
   const proxies = telegramProxyCandidates();
   const attempts = [undefined, ...proxies];
   let client: TelegramClient | null = null;
-  let lastErr: unknown;
+  let lastErr: Error | undefined;
   for (const proxy of attempts) {
     const next = new TelegramClient(new StringSession(session), apiId, apiHash, {
       connectionRetries: 2,
