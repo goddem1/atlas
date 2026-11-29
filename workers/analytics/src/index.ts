@@ -28,6 +28,41 @@ const prisma = new PrismaClient();
 
 type Usage = { tokensIn: number; tokensOut: number; costUsd: number };
 
+const spend = { calls: 0, tokensIn: 0, tokensOut: 0, costUsd: 0 };
+
+function usd(value: number): string {
+  return `$${value.toFixed(4)}`;
+}
+
+function logCall(stage: string, where: string, model: string, usage: Usage): void {
+  spend.calls += 1;
+  spend.tokensIn += usage.tokensIn;
+  spend.tokensOut += usage.tokensOut;
+  spend.costUsd += usage.costUsd;
+  console.log(
+    `вызов ${spend.calls} · ${stage} · ${where} · ${model} · вход ${usage.tokensIn} · выход ${usage.tokensOut} · ${usd(usage.costUsd)} · за запуск ${usd(spend.costUsd)}`,
+  );
+}
+
+function isSpendLimit(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return /лимит|limit|quota|insufficient/i.test(message);
+}
+
+async function printSpend(): Promise<void> {
+  console.log(`за этот запуск: ${spend.calls} вызовов, вход ${spend.tokensIn}, выход ${spend.tokensOut}, ${usd(spend.costUsd)}`);
+  const rows = await prisma.llmUsage.groupBy({
+    by: ["stage"],
+    _sum: { costUsd: true, tokensIn: true, tokensOut: true },
+    _count: { _all: true },
+  });
+  for (const row of rows) {
+    console.log(
+      `всего в базе · ${row.stage}: ${row._count._all} вызовов, вход ${row._sum.tokensIn ?? 0}, выход ${row._sum.tokensOut ?? 0}, ${usd(row._sum.costUsd ?? 0)}`,
+    );
+  }
+}
+
 async function complete(system: string, user: string): Promise<{ content: string; usage: Usage; model: string }> {
   const apiKey = process.env.LLM_API_KEY?.trim() ?? "";
   const baseUrl = (process.env.LLM_BASE_URL?.trim() || "https://polza.ai/api/v1").replace(/\/$/, "");
@@ -105,6 +140,7 @@ async function extractOne(promptId: string, promptBody: string, versionId: strin
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const extra = attempt === 0 ? "" : `\n\nПрошлый ответ не прошёл схему: ${checked.errors.join("; ") || "не JSON"}. Верни только JSON.`;
     const result = await complete(promptBody, user + extra);
+    logCall("extract", `@${message.channel.username} #${message.tgMsgId} попытка ${attempt + 1}`, result.model, result.usage);
     usage = {
       tokensIn: usage.tokensIn + result.usage.tokensIn,
       tokensOut: usage.tokensOut + result.usage.tokensOut,
@@ -165,6 +201,9 @@ async function extractOne(promptId: string, promptBody: string, versionId: strin
       promptVersionId: promptId,
     },
   });
+  console.log(
+    `разобрано @${message.channel.username} #${message.tgMsgId} · ${checked.parsed?.msg_type ?? "без типа"} · схема ${checked.schemaValid ? "ок" : "нет"} · сообщение ${usd(usage.costUsd)}`,
+  );
 }
 
 async function refreshPrices(): Promise<void> {
@@ -188,6 +227,7 @@ async function refreshProfiles(): Promise<void> {
   await ensureCatalog(prisma);
   const result = await writeWeeklyProfiles(prisma, async (system, user) => {
     const done = await complete(system, user);
+    logCall("profile", "профиль недели", done.model, done.usage);
     await prisma.llmUsage.create({
       data: {
         stage: "profile",
@@ -262,12 +302,19 @@ async function main(): Promise<void> {
     try {
       await extractOne(prompt.id, prompt.body, version.id);
     } catch (err) {
-      console.error(version.id, err instanceof Error ? err.message : err);
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`вызов не прошёл · ${version.id} · ${message}`);
+      if (isSpendLimit(err)) {
+        console.log("остановка: провайдер ограничил расход");
+        break;
+      }
     }
   }
+  await printSpend();
   const linked = await linkCalls(prisma);
-  console.log(`вызовы: создано ${linked.created}, обновлений ${linked.linked}, на проверке ${linked.reviews}`);
+  console.log(`сигналы: создано ${linked.created}, обновлений ${linked.linked}, на проверке ${linked.reviews}`);
   await refreshPrices();
+  await refreshSentiment();
 }
 
 main()
