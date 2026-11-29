@@ -121,7 +121,6 @@ function channelByPeer(peer: unknown): KnownChannel | undefined {
 async function backfill(client: TelegramClient, channel: KnownChannel): Promise<void> {
   const state = await prisma.ingestState.findUnique({ where: { channelId: channel.id } });
   if (state?.floodWaitUntil && state.floodWaitUntil.getTime() > Date.now()) return;
-  if (state?.lastSyncAt) return;
   const entity = await client.getEntity(channel.username);
   const tgId = "id" in entity ? String(entity.id) : null;
   const title = "title" in entity && typeof entity.title === "string" ? entity.title : channel.username;
@@ -129,13 +128,15 @@ async function backfill(client: TelegramClient, channel: KnownChannel): Promise<
   channel.tgId = tgId;
   known.set(channel.id, channel);
 
-  const cutoff = Date.now() - backfillDays * 24 * 60 * 60 * 1000;
-  let newest = 0;
+  const resumeFrom = state?.lastTgMsgId ?? 0;
+  const cutoff = resumeFrom > 0 ? null : Date.now() - backfillDays * 24 * 60 * 60 * 1000;
+  let newest = resumeFrom;
   for await (const message of client.iterMessages(entity, { waitTime: pauseMs / 1000 })) {
     if (!(message instanceof Api.Message)) continue;
+    if (resumeFrom > 0 && message.id <= resumeFrom) break;
     const postedAt = asDate(message.date);
-    if (!postedAt || postedAt.getTime() < cutoff) break;
-    await saveChannelMessage(channel.id, message, true);
+    if (!postedAt || (cutoff != null && postedAt.getTime() < cutoff)) break;
+    await saveChannelMessage(channel.id, message, resumeFrom === 0);
     if (message.id > newest) newest = message.id;
   }
   await clearError(channel.id, newest || undefined);

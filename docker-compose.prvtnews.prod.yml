@@ -48,5 +48,28 @@ services:
     ports:
       - "127.0.0.1:5175:80"
 
+  news-ingest:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.news-ingest
+    restart: unless-stopped
+    depends_on:
+      prvtnews-db:
+        condition: service_healthy
+    env_file:
+      - docker/.env
+    environment:
+      NEWS_DATABASE_URL: postgresql://prvtnews:${NEWS_DB_PASSWORD}@prvtnews-db:5432/prvtnews
+      TELEGRAM_PROXY_HOST: gost
+      TELEGRAM_PROXY_PORT: "1080"
+    networks:
+      - default
+      - atlas_net
+
+networks:
+  atlas_net:
+    external: true
+    name: atlas_default
+
 volumes:
   prvtnews_prod_pg:
